@@ -24,10 +24,13 @@ sys.path.append(os.path.join(PROJECT_ROOT, 'src'))
 
 from mbot.utils.telegram import send_message, send_photo
 
-ACTIVE_POSITIONS_PATH  = os.path.join(PROJECT_ROOT, 'artifacts', 'tracker', 'active_positions.json')
-CANDLE_COOLDOWNS_PATH  = os.path.join(PROJECT_ROOT, 'artifacts', 'tracker', 'candle_cooldowns.json')
+# Papier-Zwilling (MBOT_ZWILLING=1, vom master_runner gesetzt): eigener Tracker, Echtgeld-State bleibt unberuehrt
+ZWILLING               = os.environ.get('MBOT_ZWILLING') == '1'
+TRACKER_DIR            = os.path.join(PROJECT_ROOT, 'artifacts', 'tracker_zwilling' if ZWILLING else 'tracker')
+ACTIVE_POSITIONS_PATH  = os.path.join(TRACKER_DIR, 'active_positions.json')
+CANDLE_COOLDOWNS_PATH  = os.path.join(TRACKER_DIR, 'candle_cooldowns.json')
 # Legacy-Pfad fuer Migration
-_LEGACY_STATE_PATH     = os.path.join(PROJECT_ROOT, 'artifacts', 'tracker', 'global_state.json')
+_LEGACY_STATE_PATH     = os.path.join(TRACKER_DIR, 'global_state.json')
 MIN_NOTIONAL_USDT      = 5.0
 
 # Timeframe -> Sekunden

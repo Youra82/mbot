@@ -294,3 +294,101 @@ class Exchange:
         except Exception as e:
             logger.error(f"Fehler beim Schliessen der Position: {e}")
             raise
+
+
+class PapierExchange(Exchange):
+    """Papier-Zwilling (settings.json "echtgeld": {"aktiv": true, "zwilling": true}): gleiche Schnittstelle wie
+    Exchange, Kerzen/Kurse/Maerkte oeffentlich von Bitget, Buchung im Papierkonto artifacts/papier/konto.json
+    (utils/papier.py, wie jaegerbot/fibot). Es wird nie eine Order an Bitget geschickt -- kein Schluessel noetig.
+    SL/TP-Trigger (reduceOnly) werden als Stopp/Ziel der Papierposition gebucht; abgerechnet wird mit 1m-Kerzen
+    bei jedem Positionsabruf."""
+    papier = True
+
+    def __init__(self, konto_pfad, start):
+        super().__init__({})
+        from mbot.utils.papier import PapierKonto
+        self.konto = PapierKonto(konto_pfad, start, self.exchange)
+        self._lev = {}
+
+    def _pos(self, p, kurs=None):
+        info = {'posSide': p['side'], 'cTime': str(p['opened_ms'])}
+        if kurs:
+            info['markPrice'] = kurs
+        return {'symbol': p['symbol'], 'side': p['side'], 'contracts': p['qty'], 'entryPrice': p['entry'],
+                'markPrice': kurs, 'unrealizedPnl': self.konto.offen_pnl(p, kurs) if kurs else 0.0,
+                'initialMargin': p['margin'], 'leverage': p['lev'], 'liquidationPrice': p['liq'],
+                'timestamp': p['opened_ms'], 'info': info}
+
+    def fetch_balance_usdt(self) -> float:
+        self.konto.abrechnen()
+        logger.info(f"PAPIER verfuegbares Guthaben: {self.konto.s['cash']:.2f} USDT")
+        return float(self.konto.s['cash'])
+
+    def fetch_open_positions(self, symbol: str) -> list:
+        self.konto.abrechnen()
+        out = []
+        for p in self.konto.positionen:
+            if p['symbol'] != symbol:
+                continue
+            try:
+                kurs = self.konto.kurs(symbol)
+            except Exception:
+                kurs = None
+            out.append(self._pos(p, kurs))
+        return out
+
+    def fetch_open_trigger_orders(self, symbol: str) -> list:
+        out = []
+        for p in self.konto.positionen:
+            if p['symbol'] != symbol:
+                continue
+            for art in ('sl', 'tp'):
+                if p.get(art):
+                    out.append({'id': f"papier-{art}", 'symbol': symbol, 'triggerPrice': p[art],
+                                'amount': p['qty'], 'info': {'posSide': p['side'], 'papier': art}})
+        return out
+
+    def set_margin_mode(self, symbol: str, margin_mode: str = 'isolated'):
+        return True
+
+    def set_leverage(self, symbol: str, leverage: int, margin_mode: str = 'isolated'):
+        self._lev[symbol] = int(leverage)
+        return True
+
+    def place_market_order(self, symbol: str, side: str, amount: float, reduce: bool = False,
+                           margin_mode: str = 'isolated', hold_side: Optional[str] = None):
+        kurs = self.konto.kurs(symbol)
+        amt = float(self.amount_to_precision(symbol, amount))
+        if reduce:
+            pos_side = 'long' if side == 'sell' else 'short'
+            p = self.konto.position(symbol, pos_side)
+            if p is None:
+                logger.warning(f"PAPIER: keine {pos_side}-Position {symbol} zum Schliessen.")
+                return {'id': 'papier-close', 'average': kurs, 'filled': 0.0}
+            self.konto.schliessen(p, kurs, 'Market')
+            logger.info(f"PAPIER Market reduce: {pos_side.upper()} {symbol} geschlossen @ {kurs}")
+            return {'id': 'papier-close', 'average': kurs, 'filled': p['qty']}
+        pos_side = 'long' if side == 'buy' else 'short'
+        p = self.konto.eroeffnen(symbol, pos_side, amt, kurs, self._lev.get(symbol, 1))
+        logger.info(f"PAPIER Market: {pos_side.upper()} {amt} {symbol} @ {p['entry']:.6g}")
+        return {'id': f"papier-{p['opened_ms']}", 'average': p['entry'], 'filled': amt, 'amount': amt}
+
+    def place_trigger_market_order(self, symbol: str, side: str, amount: float,
+                                   trigger_price: float, reduce: bool = False,
+                                   hold_side: Optional[str] = None):
+        pos_side = hold_side or ('long' if side == 'sell' else 'short')
+        p = self.konto.position(symbol, pos_side)
+        if p is None:
+            raise RuntimeError(f"PAPIER: keine {pos_side}-Position {symbol} fuer Trigger @ {trigger_price}")
+        px = float(self.price_to_precision(symbol, trigger_price))
+        art = 'sl' if ((px < p['entry']) if pos_side == 'long' else (px > p['entry'])) else 'tp'
+        self.konto.setze(symbol, pos_side, **{art: px})
+        logger.info(f"PAPIER {art.upper()} {pos_side.upper()} {symbol} @ {px}")
+        return {'id': f"papier-{art}", 'triggerPrice': px}
+
+    def cancel_all_orders_for_symbol(self, symbol: str):
+        """Wie an der Boerse: storniert SL/TP -- die Papierposition bleibt (dann ungeschuetzt) offen."""
+        for p in self.konto.positionen:
+            if p['symbol'] == symbol and (p.get('sl') or p.get('tp')):
+                p['sl'] = p['tp'] = None
+                self.konto.save()

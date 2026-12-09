@@ -26,7 +26,7 @@ from logging.handlers import RotatingFileHandler
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 sys.path.append(os.path.join(PROJECT_ROOT, 'src'))
 
-from mbot.utils.exchange import Exchange
+from mbot.utils.exchange import Exchange, PapierExchange
 from mbot.utils.telegram import send_message
 from mbot.utils.guardian import guardian_decorator
 from mbot.utils.trade_manager import (
@@ -42,13 +42,19 @@ from mbot.utils.trade_manager import (
 )
 from mbot.strategy.mers_signal import get_mers_signal
 
+# Papier-Zwilling: der master_runner startet run.py ein zweites Mal mit MBOT_ZWILLING=1, wenn settings.json
+# "echtgeld": {"aktiv": true, "zwilling": true} steht. Dann: Papierkonto statt Bitget-Orders, eigener Tracker
+# (artifacts/tracker_zwilling), eigenes Log (*_zwilling.log), kein Telegram, kein Schluessel noetig.
+ZWILLING   = os.environ.get('MBOT_ZWILLING') == '1'
+PAPIER_KONTO = os.path.join(PROJECT_ROOT, 'artifacts', 'papier', 'konto.json')
+
 
 # ============================================================
 # Logging Setup
 # ============================================================
 
 def setup_logging(symbol: str, timeframe: str) -> logging.Logger:
-    safe_name = f"{symbol.replace('/', '').replace(':', '')}_{timeframe}"
+    safe_name = f"{symbol.replace('/', '').replace(':', '')}_{timeframe}" + ('_zwilling' if ZWILLING else '')
     log_dir   = os.path.join(PROJECT_ROOT, 'logs')
     os.makedirs(log_dir, exist_ok=True)
     log_file  = os.path.join(log_dir, f'mbot_{safe_name}.log')
@@ -86,7 +92,11 @@ def run_for_account(account: dict, telegram_config: dict,
     """
     logger.info(f"=== mbot MERS Start | {symbol} ({timeframe}) | Modus: {mode} ===")
 
-    exchange    = Exchange(account)
+    if ZWILLING:
+        from mbot.utils.papier import startkapital
+        exchange = PapierExchange(PAPIER_KONTO, startkapital(settings))
+    else:
+        exchange = Exchange(account)
     risk_config = settings.get('risk', {})
 
     # MERS Signal-Parameter aus generierter Config-Datei laden
@@ -228,16 +238,19 @@ def main():
         with open(settings_path, 'r') as f:
             settings = json.load(f)
 
-        secret_path = os.path.join(PROJECT_ROOT, 'secret.json')
-        with open(secret_path, 'r') as f:
-            secrets = json.load(f)
+        if ZWILLING:                       # Papier-Zwilling: kein Schluessel, kein Telegram
+            accounts, telegram_config = [{}], {}
+        else:
+            secret_path = os.path.join(PROJECT_ROOT, 'secret.json')
+            with open(secret_path, 'r') as f:
+                secrets = json.load(f)
 
-        accounts = secrets.get('mbot', [])
-        if not accounts:
-            logger.critical("Keine 'mbot'-Accounts in secret.json gefunden.")
-            sys.exit(1)
+            accounts = secrets.get('mbot', [])
+            if not accounts:
+                logger.critical("Keine 'mbot'-Accounts in secret.json gefunden.")
+                sys.exit(1)
 
-        telegram_config = secrets.get('telegram', {})
+            telegram_config = secrets.get('telegram', {})
 
     except FileNotFoundError as e:
         logger.critical(f"Datei nicht gefunden: {e}")

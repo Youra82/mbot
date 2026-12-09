@@ -12,3 +12,7 @@ artifacts/tracker/global_state.json.bak
 
 # Teamhistorie, Tagesbericht
 artifacts/db/
+
+# Papier-Zwilling (settings.json echtgeld.zwilling)
+artifacts/papier/
+artifacts/tracker_zwilling/

@@ -325,6 +325,8 @@ def _master_reason(key, t0, t1):
                 ts = pd.Timestamp(line[:19]).tz_localize(local_tz).tz_convert('UTC')
             except (ValueError, TypeError):
                 continue
+            if '[ZWILLING]' in line:          # Papier-Zwilling-Runde, nicht Echtgeld
+                continue
             if t0 <= ts <= t1 and (tag in line or 'Max. Positionen' in line):
                 hits.append(line[26:].strip())
     for needle, reason in MASTER_REASONS:

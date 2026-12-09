@@ -45,17 +45,26 @@ logging.basicConfig(
 )
 
 ACTIVE_POSITIONS_PATH = os.path.join(PROJECT_ROOT, 'artifacts', 'tracker', 'active_positions.json')
+# Papier-Zwilling ("echtgeld": {"aktiv": true, "zwilling": true}): gleiche Strategien zusaetzlich im Papierkonto
+ZWILLING_POSITIONS_PATH = os.path.join(PROJECT_ROOT, 'artifacts', 'tracker_zwilling', 'active_positions.json')
 RUN_SCRIPT            = os.path.join(PROJECT_ROOT, 'src', 'mbot', 'strategy', 'run.py')
 CONFIGS_DIR           = os.path.join(PROJECT_ROOT, 'src', 'mbot', 'strategy', 'configs')
 AUTO_OPT_SCRIPT       = os.path.join(PROJECT_ROOT, 'auto_optimizer_scheduler.py')
 
 
-def read_active_positions() -> list:
+def zwilling_aktiv(settings: dict) -> bool:
+    """settings.json "echtgeld": {"aktiv": true, "zwilling": true}. Fehlt der Block, handelt mbot wie bisher nur
+    mit Echtgeld (kein Zwilling)."""
+    eg = settings.get('echtgeld') if isinstance(settings.get('echtgeld'), dict) else {}
+    return bool(eg.get('aktiv', True)) and eg.get('zwilling') is True
+
+
+def read_active_positions(path: str = ACTIVE_POSITIONS_PATH) -> list:
     """Liest alle aktiven Positionen aus active_positions.json."""
-    if not os.path.exists(ACTIVE_POSITIONS_PATH):
+    if not os.path.exists(path):
         return []
     try:
-        with open(ACTIVE_POSITIONS_PATH, 'r') as f:
+        with open(path, 'r') as f:
             data = json.load(f)
         return data if isinstance(data, list) else []
     except Exception:
@@ -84,17 +93,20 @@ def load_strategies_from_configs() -> list:
     return strategies
 
 
-def run_strategy(python_exe: str, symbol: str, timeframe: str, mode: str, wait: bool = True):
-    """Startet run.py als Subprocess. Falls wait=True: wartet bis Prozess fertig."""
+def run_strategy(python_exe: str, symbol: str, timeframe: str, mode: str, wait: bool = True,
+                 zwilling: bool = False):
+    """Startet run.py als Subprocess. Falls wait=True: wartet bis Prozess fertig.
+    zwilling=True: MBOT_ZWILLING=1 -> Papierkonto statt Bitget (run.py / trade_manager.py)."""
     cmd = [python_exe, RUN_SCRIPT, '--symbol', symbol, '--timeframe', timeframe, '--mode', mode]
-    logging.info(f"Starte: {' '.join(cmd)}")
+    env = dict(os.environ, MBOT_ZWILLING='1' if zwilling else '0')
+    logging.info(f"Starte{' (ZWILLING)' if zwilling else ''}: {' '.join(cmd)}")
     try:
         if wait:
-            result = subprocess.run(cmd, timeout=120)
+            result = subprocess.run(cmd, timeout=120, env=env)
             if result.returncode != 0:
                 logging.warning(f"run.py fuer {symbol} beendet mit Code {result.returncode}")
         else:
-            subprocess.Popen(cmd)
+            subprocess.Popen(cmd, env=env)
     except subprocess.TimeoutExpired:
         logging.error(f"Timeout bei {symbol} ({mode}) nach 120s")
     except Exception as e:
@@ -111,6 +123,105 @@ def _record_team(active_strategies: list):
             logging.info(f"Teamhistorie: neues Team aufgezeichnet ({len(keys)} Strategien).")
     except Exception as e:
         logging.warning(f"Teamhistorie nicht geschrieben: {e}")
+
+
+class _ZwillingMarke(logging.Filter):
+    """Zwillingsrunde im master_runner.log mit [ZWILLING] markieren (der Tagesabgleich ueberspringt diese Zeilen)."""
+    def filter(self, record):
+        record.msg = f"[ZWILLING] {record.msg}"
+        return True
+
+
+def handelsrunde(python_exe: str, active_strategies: list, max_open_positions: int, zwilling: bool = False):
+    """FALL A (Positions-Check) + FALL B (Signal-Check) fuer Echtgeld oder den Papier-Zwilling."""
+    positions_path = ZWILLING_POSITIONS_PATH if zwilling else ACTIVE_POSITIONS_PATH
+    active_strategy_keys = {(s['symbol'], s['timeframe']) for s in active_strategies}
+
+    # ==========================================================
+    # FALL A: Position-Check fuer ALLE getrackten Positionen
+    # ==========================================================
+    # WICHTIG: auch Positionen pruefen, deren (symbol, timeframe) nicht mehr
+    # in active_strategies steht (z.B. weil der Auto-Optimizer die Strategie
+    # inzwischen entfernt/umkonfiguriert hat). Werden solche "verwaisten"
+    # Positionen NIE gecheckt, bleibt der zugehoerige SL- oder TP-Trigger
+    # (das jeweils nicht ausgeloeste Gegenstueck) fuer immer auf der Boerse
+    # stehen -> Ghost-Trigger. Der Housekeeper (in --mode check) raeumt das
+    # zuverlaessig auf, sobald die Exchange keine offene Position mehr zeigt.
+    all_positions = read_active_positions(positions_path)
+    orphaned      = [p for p in all_positions
+                     if (p.get('symbol'), p.get('timeframe')) not in active_strategy_keys]
+
+    for p in orphaned:
+        logging.warning(
+            f"  Verwaiste Position (nicht mehr in active_strategies): "
+            f"{p.get('symbol')} ({p.get('timeframe')}) - wird trotzdem geprueft/aufgeraeumt."
+        )
+
+    if all_positions:
+        logging.info(f"Offene Trades: {len(all_positions)} -> Pruefe alle Positionen (inkl. verwaister)...")
+        for pos in all_positions:
+            sym = pos.get('symbol')
+            tf  = pos.get('timeframe')
+            if not sym or not tf:
+                continue
+            logging.info(f"  Position-Check: {sym} ({tf})")
+            run_strategy(python_exe, sym, tf, mode='check', wait=True, zwilling=zwilling)
+    else:
+        logging.info("Keine offenen Trades.")
+
+    # ==========================================================
+    # FALL B: Signal-Check fuer freie Strategien
+    # ==========================================================
+    # Aktuellen State nach den Checks neu einlesen (ALLE Positionen zaehlen
+    # fuer max_open_positions/Symbol-Sperre, nicht nur die aktiven Strategien -
+    # eine verwaiste Position blockiert weiterhin Kapital/das Symbol).
+    all_positions = read_active_positions(positions_path)
+    busy_symbols  = {p.get('symbol') for p in all_positions if p.get('symbol')}
+    active_keys   = {(p.get('symbol'), p.get('timeframe')) for p in all_positions}
+    num_open      = len(all_positions)
+
+    if num_open >= max_open_positions:
+        logging.info(f"Max. Positionen ({max_open_positions}) belegt. Kein Signal-Check.")
+        return
+
+    logging.info(
+        f"Offene Trades: {num_open}/{max_open_positions}. "
+        f"Pruefe Signale fuer freie Strategien..."
+    )
+
+    for strategy in active_strategies:
+        sym = strategy.get('symbol')
+        tf  = strategy.get('timeframe')
+
+        if not sym or not tf:
+            logging.warning(f"Unvollstaendige Strategie: {strategy}")
+            continue
+
+        if (sym, tf) in active_keys:
+            logging.info(f"  {sym} ({tf}): bereits in Trade, ueberspringe.")
+            continue
+
+        if sym in busy_symbols:
+            logging.info(
+                f"  {sym} ({tf}): Symbol hat noch eine andere getrackte Position "
+                f"(vermutlich verwaist) - ueberspringe zur Sicherheit."
+            )
+            continue
+
+        logging.info(f"  Signal-Check: {sym} ({tf})")
+        run_strategy(python_exe, sym, tf, mode='signal', wait=True, zwilling=zwilling)
+
+        # State neu einlesen um aktuellen Stand zu kennen
+        all_positions = read_active_positions(positions_path)
+        busy_symbols  = {p.get('symbol') for p in all_positions if p.get('symbol')}
+        active_keys   = {(p.get('symbol'), p.get('timeframe')) for p in all_positions}
+        num_open      = len(all_positions)
+
+        if num_open >= max_open_positions:
+            logging.info(f"Max. Positionen ({max_open_positions}) erreicht. Stoppe Signal-Suche.")
+            break
+
+        time.sleep(1)
 
 
 def main():
@@ -179,94 +290,20 @@ def main():
     logging.info(f"Aktive Strategien: {len(active_strategies)} | Max. Positionen: {max_open_positions}")
     _record_team(active_strategies)
 
-    active_strategy_keys = {(s['symbol'], s['timeframe']) for s in active_strategies}
+    handelsrunde(python_exe, active_strategies, max_open_positions)
 
-    # ==========================================================
-    # FALL A: Position-Check fuer ALLE getrackten Positionen
-    # ==========================================================
-    # WICHTIG: auch Positionen pruefen, deren (symbol, timeframe) nicht mehr
-    # in active_strategies steht (z.B. weil der Auto-Optimizer die Strategie
-    # inzwischen entfernt/umkonfiguriert hat). Werden solche "verwaisten"
-    # Positionen NIE gecheckt, bleibt der zugehoerige SL- oder TP-Trigger
-    # (das jeweils nicht ausgeloeste Gegenstueck) fuer immer auf der Boerse
-    # stehen -> Ghost-Trigger. Der Housekeeper (in --mode check) raeumt das
-    # zuverlaessig auf, sobald die Exchange keine offene Position mehr zeigt.
-    all_positions = read_active_positions()
-    orphaned      = [p for p in all_positions
-                     if (p.get('symbol'), p.get('timeframe')) not in active_strategy_keys]
-
-    for p in orphaned:
-        logging.warning(
-            f"  Verwaiste Position (nicht mehr in active_strategies): "
-            f"{p.get('symbol')} ({p.get('timeframe')}) - wird trotzdem geprueft/aufgeraeumt."
-        )
-
-    if all_positions:
-        logging.info(f"Offene Trades: {len(all_positions)} -> Pruefe alle Positionen (inkl. verwaister)...")
-        for pos in all_positions:
-            sym = pos.get('symbol')
-            tf  = pos.get('timeframe')
-            if not sym or not tf:
-                continue
-            logging.info(f"  Position-Check: {sym} ({tf})")
-            run_strategy(python_exe, sym, tf, mode='check', wait=True)
-    else:
-        logging.info("Keine offenen Trades.")
-
-    # ==========================================================
-    # FALL B: Signal-Check fuer freie Strategien
-    # ==========================================================
-    # Aktuellen State nach den Checks neu einlesen (ALLE Positionen zaehlen
-    # fuer max_open_positions/Symbol-Sperre, nicht nur die aktiven Strategien -
-    # eine verwaiste Position blockiert weiterhin Kapital/das Symbol).
-    all_positions = read_active_positions()
-    busy_symbols  = {p.get('symbol') for p in all_positions if p.get('symbol')}
-    active_keys   = {(p.get('symbol'), p.get('timeframe')) for p in all_positions}
-    num_open      = len(all_positions)
-
-    if num_open >= max_open_positions:
-        logging.info(f"Max. Positionen ({max_open_positions}) belegt. Kein Signal-Check.")
-        logging.info("Master Runner beendet.")
-        return
-
-    logging.info(
-        f"Offene Trades: {num_open}/{max_open_positions}. "
-        f"Pruefe Signale fuer freie Strategien..."
-    )
-
-    for strategy in active_strategies:
-        sym = strategy.get('symbol')
-        tf  = strategy.get('timeframe')
-
-        if not sym or not tf:
-            logging.warning(f"Unvollstaendige Strategie: {strategy}")
-            continue
-
-        if (sym, tf) in active_keys:
-            logging.info(f"  {sym} ({tf}): bereits in Trade, ueberspringe.")
-            continue
-
-        if sym in busy_symbols:
-            logging.info(
-                f"  {sym} ({tf}): Symbol hat noch eine andere getrackte Position "
-                f"(vermutlich verwaist) - ueberspringe zur Sicherheit."
-            )
-            continue
-
-        logging.info(f"  Signal-Check: {sym} ({tf})")
-        run_strategy(python_exe, sym, tf, mode='signal', wait=True)
-
-        # State neu einlesen um aktuellen Stand zu kennen
-        all_positions = read_active_positions()
-        busy_symbols  = {p.get('symbol') for p in all_positions if p.get('symbol')}
-        active_keys   = {(p.get('symbol'), p.get('timeframe')) for p in all_positions}
-        num_open      = len(all_positions)
-
-        if num_open >= max_open_positions:
-            logging.info(f"Max. Positionen ({max_open_positions}) erreicht. Stoppe Signal-Suche.")
-            break
-
-        time.sleep(1)
+    # Papier-Zwilling: dieselben Strategien im Papierkonto (eigener Tracker, kein Telegram, keine Orders)
+    if zwilling_aktiv(settings):
+        logging.info("-" * 55)
+        logging.info("Papier-Zwilling (artifacts/papier/konto.json)")
+        marke = _ZwillingMarke()
+        logging.getLogger().addFilter(marke)
+        try:
+            handelsrunde(python_exe, active_strategies, max_open_positions, zwilling=True)
+        except Exception as e:
+            logging.error(f"Zwilling-Fehler: {e}", exc_info=True)
+        finally:
+            logging.getLogger().removeFilter(marke)
 
     logging.info("Master Runner beendet.")
 

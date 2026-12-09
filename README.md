@@ -202,6 +202,28 @@ ein zweiter Lauf setzte nichts doppelt.
 
 ---
 
+## 👯 Papier-Zwilling (Kontrolle)
+
+mbot handelt mit Echtgeld. Auf Wunsch laufen dieselben Strategien zusätzlich als **Papier-Zwilling**. So lässt
+sich jederzeit vergleichen, was die Strategie ohne die Eigenheiten des echten Kontos gemacht hätte.
+
+```json
+"echtgeld": {"aktiv": true, "zwilling": true, "papier_startkapital": 85}
+```
+
+- Der `master_runner.py` startet nach der Echtgeld-Runde eine zweite Runde mit `MBOT_ZWILLING=1`.
+- Diese Runde bucht im Papierkonto `artifacts/papier/konto.json` (gemeinsamer Kern `utils/papier.py` wie bei
+  jaegerbot/fibot):
+  - Spread 0,05 %, Gebühr 0,06 %, echte Funding-Sätze
+  - SL/TP/Liquidation werden über 1m-Kerzen abgerechnet
+- Der Zwilling hat einen eigenen Tracker `artifacts/tracker_zwilling/` und eigene Logs `logs/mbot_*_zwilling.log`.
+- Er schickt **keine Telegram-Nachrichten** und **keine Orders**. Er braucht keinen Schlüssel, weil Kurse und
+  Märkte öffentlich von Bitget kommen.
+- Fehlt `zwilling` oder steht es auf `false`, läuft mbot wie bisher nur mit Echtgeld.
+- Das Cockpit erkennt den Zwilling über `cockpit.json` und zeigt ihn als **mbot-zwilling**.
+
+---
+
 ## 💬 Telegram
 
 | Ereignis | Nachricht |
