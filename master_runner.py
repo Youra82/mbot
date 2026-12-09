@@ -119,6 +119,28 @@ def _speicher_abwarten(log=print, mindest_mb=1000, max_warten_s=600):
         time.sleep(10)
 
 
+# "Optimierung laeuft"-Marken aller Bots auf diesem Rechner (Pfade relativ zum gemeinsamen Bot-Ordner). Laeuft eine,
+# setzt die Zwillingsrunde aus: Optimierer und Zwillinge sollen den MiniPC nie gleichzeitig belasten. Marken aelter als
+# 12 h stammen von abgebrochenen Laeufen (z. B. OOM) und zaehlen nicht.
+OPTIMIERER_MARKEN = ['mbot/artifacts/cache/.optimization_in_progress', 'stbot/data/cache/.optimization_in_progress',
+                     'zerobot/data/cache/.optimization_in_progress', 'fibot/.optimization_in_progress',
+                     'dnabot/artifacts/cache/.optimization_in_progress', 'ltbbot/data/cache/.optimization_in_progress',
+                     'ltbbot/data/cache/.parameter_search_in_progress', 'jaegerbot/artifacts/db/.optimization_in_progress']
+
+
+def _optimierung_laeuft(max_alter_h=12):
+    """Name des Bots, dessen Optimierung gerade laeuft, sonst None."""
+    basis = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    jetzt = time.time()
+    for rel in OPTIMIERER_MARKEN:
+        try:
+            if jetzt - os.path.getmtime(os.path.join(basis, rel)) < max_alter_h * 3600:
+                return rel.split('/')[0]
+        except OSError:
+            pass
+    return None
+
+
 def run_strategy(python_exe: str, symbol: str, timeframe: str, mode: str, wait: bool = True,
                  zwilling: bool = False):
     """Startet run.py als Subprocess. Falls wait=True: wartet bis Prozess fertig.
@@ -330,6 +352,10 @@ def zwilling_main():
     with open(os.path.join(PROJECT_ROOT, 'settings.json'), 'r') as f:
         settings = json.load(f)
     if not zwilling_aktiv(settings):
+        return
+    opt = _optimierung_laeuft()
+    if opt:
+        print(f"[ZWILLING] Optimierung von {opt} laeuft -- Zwillingsrunde ausgesetzt", flush=True)
         return
     python_exe = os.path.join(PROJECT_ROOT, '.venv', 'bin', 'python3')
     if not os.path.exists(python_exe):
