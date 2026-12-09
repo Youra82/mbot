@@ -211,7 +211,11 @@ sich jederzeit vergleichen, was die Strategie ohne die Eigenheiten des echten Ko
 "echtgeld": {"aktiv": true, "zwilling": true, "papier_startkapital": 85}
 ```
 
-- Der `master_runner.py` startet nach der Echtgeld-Runde eine zweite Runde mit `MBOT_ZWILLING=1`.
+- Der Zwilling läuft **nicht** im Echtgeld-Lauf, sondern versetzt mit eigenem Cron-Eintrag:
+  `master_runner.py --zwilling` (setzt `MBOT_ZWILLING=1`). Die Strategien laufen nacheinander, immer nur ein
+  Prozess, damit der MiniPC zur Viertelstunden-Spitze der Echtgeld-Läufe nicht voll läuft. Auf dem
+  MiniPC ruft ein gemeinsamer Eintrag um :07/:22/:37/:52 alle Zwillinge nacheinander auf, unter der Sperre
+  `~/zwillinge.lock`.
 - Diese Runde bucht im Papierkonto `artifacts/papier/konto.json` (gemeinsamer Kern `utils/papier.py` wie bei
   jaegerbot/fibot):
   - Spread 0,05 %, Gebühr 0,06 %, echte Funding-Sätze

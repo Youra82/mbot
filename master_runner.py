@@ -291,22 +291,42 @@ def main():
     _record_team(active_strategies)
 
     handelsrunde(python_exe, active_strategies, max_open_positions)
-
-    # Papier-Zwilling: dieselben Strategien im Papierkonto (eigener Tracker, kein Telegram, keine Orders)
-    if zwilling_aktiv(settings):
-        logging.info("-" * 55)
-        logging.info("Papier-Zwilling (artifacts/papier/konto.json)")
-        marke = _ZwillingMarke()
-        logging.getLogger().addFilter(marke)
-        try:
-            handelsrunde(python_exe, active_strategies, max_open_positions, zwilling=True)
-        except Exception as e:
-            logging.error(f"Zwilling-Fehler: {e}", exc_info=True)
-        finally:
-            logging.getLogger().removeFilter(marke)
-
+    # Der Papier-Zwilling laeuft NICHT hier, sondern versetzt per eigenem Cron: master_runner.py --zwilling
     logging.info("Master Runner beendet.")
 
 
+def zwilling_main():
+    """Nur der Papier-Zwilling (settings.json "echtgeld": {"aktiv": true, "zwilling": true}), aufgerufen mit
+    --zwilling von einem eigenen, versetzten Cron-Eintrag; Strategien nacheinander (handelsrunde wartet je
+    run.py). Keine Optimizer, kein Tagesabgleich, keine Schluessel."""
+    with open(os.path.join(PROJECT_ROOT, 'settings.json'), 'r') as f:
+        settings = json.load(f)
+    if not zwilling_aktiv(settings):
+        return
+    python_exe = os.path.join(PROJECT_ROOT, '.venv', 'bin', 'python3')
+    if not os.path.exists(python_exe):
+        python_exe = os.path.join(PROJECT_ROOT, '.venv', 'Scripts', 'python.exe')
+    if not os.path.exists(python_exe):
+        python_exe = sys.executable
+    live_settings = settings.get('live_trading_settings', {})
+    active_strategies = [s for s in live_settings.get('active_strategies', [])
+                         if isinstance(s, dict) and s.get('active')]
+    marke = _ZwillingMarke()
+    logging.getLogger().addFilter(marke)
+    try:
+        logging.info("Papier-Zwilling (artifacts/papier/konto.json)")
+        if active_strategies:
+            handelsrunde(python_exe, active_strategies, int(live_settings.get('max_open_positions', 10)),
+                         zwilling=True)
+        logging.info("Zwilling beendet.")
+    except Exception as e:
+        logging.error(f"Zwilling-Fehler: {e}", exc_info=True)
+    finally:
+        logging.getLogger().removeFilter(marke)
+
+
 if __name__ == '__main__':
-    main()
+    if '--zwilling' in sys.argv:
+        zwilling_main()
+    else:
+        main()
