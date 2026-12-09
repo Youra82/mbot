@@ -93,6 +93,32 @@ def load_strategies_from_configs() -> list:
     return strategies
 
 
+def _speicher_frei_mb():
+    """MemAvailable in MB (Linux); None, wenn unbekannt (dann keine Bremse)."""
+    try:
+        with open('/proc/meminfo') as f:
+            for z in f:
+                if z.startswith('MemAvailable:'):
+                    return int(z.split()[1]) // 1024
+    except Exception:
+        return None
+    return None
+
+
+def _speicher_abwarten(log=print, mindest_mb=1000, max_warten_s=600):
+    """Zwilling: nur starten, wenn genug Speicher frei ist (die Echtgeld-Spitze hat Vorrang). Wartet hoechstens
+    max_warten_s; False = weiter knapp -> diese Strategie in diesem Lauf auslassen."""
+    t0 = time.time()
+    while True:
+        frei = _speicher_frei_mb()
+        if frei is None or frei >= mindest_mb:
+            return True
+        if time.time() - t0 >= max_warten_s:
+            log(f"[ZWILLING] nur {frei} MB frei -- Strategie in diesem Lauf ausgelassen")
+            return False
+        time.sleep(10)
+
+
 def run_strategy(python_exe: str, symbol: str, timeframe: str, mode: str, wait: bool = True,
                  zwilling: bool = False):
     """Startet run.py als Subprocess. Falls wait=True: wartet bis Prozess fertig.
@@ -100,6 +126,8 @@ def run_strategy(python_exe: str, symbol: str, timeframe: str, mode: str, wait: 
     cmd = [python_exe, RUN_SCRIPT, '--symbol', symbol, '--timeframe', timeframe, '--mode', mode]
     env = dict(os.environ, MBOT_ZWILLING='1' if zwilling else '0')
     logging.info(f"Starte{' (ZWILLING)' if zwilling else ''}: {' '.join(cmd)}")
+    if zwilling and not _speicher_abwarten(logging.info):
+        return
     try:
         if wait:
             result = subprocess.run(cmd, timeout=120, env=env)
