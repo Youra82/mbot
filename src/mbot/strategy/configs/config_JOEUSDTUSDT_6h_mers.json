@@ -1,0 +1,47 @@
+{
+    "market": {
+        "symbol": "JOE/USDT:USDT",
+        "timeframe": "6h"
+    },
+    "signal": {
+        "risk_per_trade_pct": 2.75,
+        "leverage": 12,
+        "entropy_window": 52,
+        "entropy_lookback": 22,
+        "energy_lookback": 25,
+        "min_entropy_drop_pct": 0.04,
+        "min_energy_rise_pct": 1.4500000000000002,
+        "atr_period": 12,
+        "atr_sl_mult": 1.25,
+        "atr_tp_mult": 5.0,
+        "use_regime_filter": 0,
+        "regime_window": 30,
+        "allow_range_trade": 1,
+        "use_multitf_filter": 0,
+        "use_volume_filter": 0,
+        "min_vol_ratio": 1.4
+    },
+    "_meta": {
+        "strategy": "MDEF-MERS",
+        "pnl_pct": 184.5,
+        "win_rate": 32.9,
+        "total_trades": 70,
+        "max_drawdown": 18.1,
+        "start_capital": 10.0,
+        "end_capital": 28.45,
+        "optimized_at": "2026-03-31T00:00:00",
+        "mode": "best_profit",
+        "fee_rate_pct": 0.06,
+        "train_start": "2023-04-01",
+        "train_end": "2025-05-06",
+        "oos_split": 0.7,
+        "oos_start": "2025-05-07",
+        "oos_end": "2026-03-31",
+        "oos_pnl_pct": 12.49,
+        "oos_trades": 19,
+        "cuda_seed": 3,
+        "trials_complete": 32,
+        "quelle": "Claude 10.12.2026: Original-Pipeline (CUDA), Daten bis 31.03.2026, Seed nach Train-PnL; vor April bestaetigt (OOS>0, >=8 Tr)",
+        "nachbildung_0104_1208": "Pool B in Livebot-Nachbildung: 205 vs 113 (heutige Regeln)"
+    }
+}
