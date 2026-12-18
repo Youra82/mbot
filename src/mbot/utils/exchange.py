@@ -162,6 +162,53 @@ class Exchange:
         logger.error(f"Fehler beim Abrufen offener Positionen fuer {symbol}: {last_err}", exc_info=True)
         raise last_err
 
+    def fetch_all_positions(self) -> list:
+        """Alle offenen USDT-Futures-Positionen in EINEM Abruf. Wirft bei Fehlern weiter (nie still [])."""
+        self._ensure_markets()
+        params = {'productType': 'USDT-FUTURES', 'marginCoin': 'USDT'}
+        last_err = None
+        for attempt in range(2):
+            try:
+                out = []
+                for p in self.exchange.fetch_positions(None, params=params):
+                    try:
+                        if abs(float(p.get('contracts') or 0)) > 1e-9:
+                            out.append(p)
+                    except (ValueError, TypeError):
+                        continue
+                return out
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    logger.warning(f"Positions-Abruf (alle) fehlgeschlagen ({e}), 1 Retry...")
+                    time.sleep(2)
+        raise last_err
+
+    def markt_info(self, symbol: str):
+        """(Mengen-Nachkommastellen, Mindestmenge, Hoechsthebel) aus den Bitget-Kontraktdaten."""
+        self._ensure_markets()
+        if symbol not in self.markets:
+            self.markets = self.exchange.load_markets(True)
+        info = self.markets[symbol].get('info') or {}
+        return int(info['volumePlace']), float(info['minTradeNum']), int(float(info.get('maxLever') or 10))
+
+    def letzte_geschlossene(self, symbol: str, seit_ms: int):
+        """Zuletzt geschlossene Position eines Symbols seit seit_ms (Bitget-Positionshistorie):
+        dict(exit, pnl, zeit_ms) oder None."""
+        try:
+            raw = self.exchange.market(symbol)['id']
+            d = self.exchange.privateMixGetV2MixPositionHistoryPosition(
+                {'productType': 'USDT-FUTURES', 'symbol': raw, 'startTime': str(int(seit_ms)), 'limit': '20'})
+            rows = (d.get('data') or {}).get('list') or []
+            if not rows:
+                return None
+            r = max(rows, key=lambda x: int(x.get('utime') or 0))
+            return {'exit': float(r.get('closeAvgPrice') or 0), 'pnl': float(r.get('netProfit') or 0),
+                    'zeit_ms': int(r.get('utime') or 0)}
+        except Exception as e:
+            logger.warning(f"Positionshistorie {symbol} nicht abrufbar: {e}")
+            return None
+
     def _ensure_markets(self):
         """Laedt die Maerkte nach, falls sie beim Start fehlten; wirft bei Fehlschlag."""
         if self.markets:
@@ -205,18 +252,21 @@ class Exchange:
         except Exception as e:
             logger.error(f"Fehler bei Margin-Modus: {e}")
 
-    def set_leverage(self, symbol: str, leverage: int, margin_mode: str = 'isolated'):
+    def set_leverage(self, symbol: str, leverage: int, margin_mode: str = 'isolated') -> bool:
+        """True, wenn der Hebel danach sicher 'leverage' ist (gesetzt oder schon so)."""
         try:
             params = {'productType': 'USDT-FUTURES', 'marginCoin': 'USDT', 'marginMode': margin_mode.lower()}
             self.exchange.set_leverage(leverage, symbol, params=params)
             logger.info(f"Hebel fuer {symbol} auf {leverage}x gesetzt.")
+            return True
         except ccxt.ExchangeError as e:
             if any(x in str(e) for x in ['Leverage not changed', '40052']):
                 logger.debug(f"Hebel bereits {leverage}x.")
-            else:
-                logger.error(f"Fehler beim Setzen des Hebels: {e}")
+                return True
+            logger.error(f"Fehler beim Setzen des Hebels: {e}")
         except Exception as e:
             logger.error(f"Fehler bei Hebel: {e}")
+        return False
 
     # --- Orders ---
 
@@ -336,6 +386,24 @@ class PapierExchange(Exchange):
                 kurs = None
             out.append(self._pos(p, kurs))
         return out
+
+    def fetch_all_positions(self) -> list:
+        self.konto.abrechnen()
+        out = []
+        for p in self.konto.positionen:
+            try:
+                kurs = self.konto.kurs(p['symbol'])
+            except Exception:
+                kurs = None
+            out.append(self._pos(p, kurs))
+        return out
+
+    def letzte_geschlossene(self, symbol: str, seit_ms: int):
+        c = [x for x in self.konto.s['closed'] if x['symbol'] == symbol and x['closed_ms'] >= seit_ms]
+        if not c:
+            return None
+        x = c[-1]
+        return {'exit': x['exit'], 'pnl': x['pnl'], 'zeit_ms': x['closed_ms']}
 
     def fetch_open_trigger_orders(self, symbol: str) -> list:
         out = []

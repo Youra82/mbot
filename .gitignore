@@ -16,3 +16,9 @@ artifacts/db/
 # Papier-Zwilling (settings.json echtgeld.zwilling)
 artifacts/papier/
 artifacts/tracker_zwilling/
+
+# mbot v2: Kerzen-Cache, Tracker, Berichte
+artifacts/cache/
+artifacts/tracker/
+artifacts/tracker_zwilling/
+mbot.lock

@@ -1,169 +1,71 @@
 #!/usr/bin/env python3
-# run_backtest.py
-# Fuehrt Backtests fuer alle optimierten Configs durch.
-#
-# Ausfuehrung:
-#   .venv/bin/python3 run_backtest.py
-#   .venv/bin/python3 run_backtest.py --capital 1000 --risk 1.0
+"""
+mbot v2 -- Backtest mit derselben Logik wie live (src/mbot/v2: regeln, signal, sim).
 
+  python3 run_backtest.py                              letzte 90 Tage, Start 100 USDT, Kerzen aus dem Cache
+  python3 run_backtest.py --von 2026-01-01 --start 100
+  python3 run_backtest.py --von 2026-01-01 --bis 2026-06-30
+  python3 run_backtest.py --daten <Ordner>             1h-Kerzen <COIN>_1h.parquet statt Cache (z. B. Forschungsdaten)
+
+Der Cache (artifacts/cache/kerzen_1h) haelt ca. 600 Tage; fuer laengere Zeitraeume --daten verwenden.
+Kontraktdaten (Mengenstellen, Mindestmenge, Hoechsthebel) kommen oeffentlich von Bitget.
+"""
+import argparse
 import os
 import sys
-import json
-import logging
-import argparse
-from datetime import datetime
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(PROJECT_ROOT, 'src'))
+sys.path.insert(0, os.path.join(PROJECT_ROOT, 'src'))
 
-from mbot.utils.exchange import Exchange
-from mbot.analysis.backtester import load_data, run_backtest, FINE_TF_MAP, LazyFineData
+import pandas as pd
 
-logging.basicConfig(level=logging.WARNING)
-
-CONFIGS_DIR = os.path.join(PROJECT_ROOT, 'src', 'mbot', 'strategy', 'configs')
-RESULTS_DIR = os.path.join(PROJECT_ROOT, 'artifacts', 'results')
-
-GREEN  = '\033[0;32m'
-YELLOW = '\033[1;33m'
-RED    = '\033[0;31m'
-CYAN   = '\033[0;36m'
-NC     = '\033[0m'
-
-
-def _persist_trades(symbol: str, tf: str, trades: list) -> None:
-    """Schreibt Trades nach artifacts/results/backtest_{SAFE}_{TF}.json
-    (Basis fuer die Analyse-Skripte unter src/mbot/analysis/)."""
-    if not trades:
-        return
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    safe = symbol.replace('/', '').replace(':', '')
-    path = os.path.join(RESULTS_DIR, f'backtest_{safe}_{tf}.json')
-    with open(path, 'w') as f:
-        json.dump({'market': symbol, 'timeframe': tf, 'trades': trades}, f, indent=2)
+from mbot.v2 import daten, regeln as R, sim
 
 
 def main():
-    parser = argparse.ArgumentParser(description='mbot Backtest-Validierung')
-    parser.add_argument('--capital', type=float, default=1000.0,
-                        help='Startkapital in USDT')
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description='mbot v2 Backtest (live-genau)')
+    ap.add_argument('--von', help='Signale mit Kerzenschluss ab (UTC, JJJJ-MM-TT)')
+    ap.add_argument('--bis', help='bis einschliesslich (UTC, JJJJ-MM-TT), sonst heute')
+    ap.add_argument('--start', type=float, default=100.0, help='Startkapital USDT')
+    ap.add_argument('--daten', help='Ordner mit <COIN>_1h.parquet statt Cache')
+    ap.add_argument('--ohne-update', action='store_true', help='Cache nicht aktualisieren')
+    a = ap.parse_args()
 
-    with open(os.path.join(PROJECT_ROOT, 'secret.json')) as f:
-        secrets = json.load(f)
-
-    accounts = secrets.get('mbot', [])
-    if not accounts:
-        print(f'{RED}Kein mbot-Account in secret.json gefunden.{NC}')
-        sys.exit(1)
-
-    exchange = Exchange(accounts[0])
-
-    if not os.path.exists(CONFIGS_DIR):
-        print(f'{RED}Configs-Verzeichnis nicht gefunden: {CONFIGS_DIR}{NC}')
-        sys.exit(1)
-
-    config_files = sorted(
-        f for f in os.listdir(CONFIGS_DIR)
-        if f.startswith('config_') and f.endswith('_mers.json')
-    )
-    if not config_files:
-        print(f'{RED}Keine Config-Dateien gefunden. Bitte zuerst run_pipeline.sh ausfuehren.{NC}')
-        sys.exit(1)
-
-    w = 68
-    print(f"\n{'=' * w}")
-    print(f"  mbot — Backtest-Validierung")
-    print(f"  Kapital: {args.capital:.0f} USDT | Configs: {len(config_files)} | Risiko: aus Config (Optuna-optimiert)")
-    print(f"{'=' * w}\n")
-
-    all_results = []
-    for fn in config_files:
-        path = os.path.join(CONFIGS_DIR, fn)
-        try:
-            with open(path) as f:
-                cfg = json.load(f)
-        except Exception as e:
-            print(f'  {RED}Fehler beim Laden von {fn}: {e}{NC}')
-            continue
-
-        market  = cfg.get('market', {})
-        symbol  = market.get('symbol')
-        tf      = market.get('timeframe')
-        meta    = cfg.get('_meta', {})
-        sig_cfg = cfg.get('signal', {})
-
-        # Zeitraum aus Config-Metadaten -- end_date wird auf "heute" erweitert
-        # (nie verkleinert), damit echte, nie von Optuna gesehene Daten seit dem
-        # Trainings-Ende mit in artifacts/results/backtest_*.json landen. Sonst
-        # testen Walk-Forward & Co. faktisch nur auf dem Optuna-Trainingsfenster.
-        start_date    = meta.get('start_date', '2024-01-01')
-        cfg_end_date  = meta.get('end_date', '2099-01-01')
-        today_str     = datetime.now().strftime('%Y-%m-%d')
-        end_date      = max(cfg_end_date, today_str)
-
-        print(f'  Lade: {symbol} ({tf}) | {start_date} → {end_date}...')
-        df = load_data(exchange, symbol, tf, start_date, end_date)
-        if df is None or df.empty:
-            print(f'  {RED}Keine Daten. Ueberspringe.{NC}')
-            continue
-
-        fine_data = None
-        fine_tf = FINE_TF_MAP.get(tf)
-        if fine_tf:
-            fine_data = LazyFineData(symbol, fine_tf)
-
-        # risk_per_trade_pct kommt aus sig_cfg (Optuna-optimiert, in Config gespeichert)
-        risk_config = {'risk_per_trade_pct': sig_cfg.get('risk_per_trade_pct', 1.0)}
-        result = run_backtest(df, sig_cfg, risk_config,
-                              start_capital=args.capital, symbol=symbol, fine_data=fine_data)
-        result['timeframe'] = tf
-        _persist_trades(symbol, tf, result.get('trades', []))
-
-        wr   = result.get('win_rate', 0.0)
-        pnl  = result.get('total_pnl_pct', 0.0)
-        dd   = result.get('max_drawdown', 0.0)
-        n    = result.get('total_trades', 0)
-        end  = result.get('end_capital', args.capital)
-
-        pnl_c = GREEN if pnl >= 0 else RED
-        wr_c  = GREEN if wr >= 55 else YELLOW if wr >= 45 else RED
-        dd_c  = GREEN if dd <= 10 else YELLOW if dd <= 25 else RED
-
-        print(
-            f'  {symbol:<22} {tf:<5} '
-            f'Trades:{n:>4} | '
-            f'WR:{wr_c}{wr:>5.1f}%{NC} | '
-            f'PnL:{pnl_c}{pnl:>+7.2f}%{NC} | '
-            f'MaxDD:{dd_c}{dd:>5.1f}%{NC} | '
-            f'End:{end:>8.2f} USDT'
-        )
-        all_results.append(result)
-
-    if not all_results:
-        print(f'\n{RED}Keine Ergebnisse.{NC}')
-        return
-
-    if len(all_results) > 1:
-        print(f'\n{"=" * w}')
-        print(f'  ZUSAMMENFASSUNG — {len(all_results)} Configs')
-        print(f'{"=" * w}')
-        sorted_results = sorted(all_results, key=lambda r: r.get('total_pnl_pct', 0), reverse=True)
-        for r in sorted_results:
-            sym  = r.get('symbol', '?')
-            tf   = r.get('timeframe', '?')
-            pnl  = r.get('total_pnl_pct', 0.0)
-            wr   = r.get('win_rate', 0.0)
-            dd   = r.get('max_drawdown', 0.0)
-            n    = r.get('total_trades', 0)
-            pnl_c = GREEN if pnl >= 0 else RED
-            wr_c  = GREEN if wr >= 55 else YELLOW if wr >= 45 else RED
-            print(
-                f'  {sym:<22} {tf:<5} {n:>4} Trades | '
-                f'{wr_c}{wr:>5.1f}%{NC} WR | '
-                f'{pnl_c}{pnl:>+7.2f}%{NC}'
-            )
-        print(f'{"=" * w}\n')
+    jetzt = pd.Timestamp.now(tz='UTC')
+    von = pd.Timestamp(a.von, tz='UTC') if a.von else jetzt.normalize() - pd.Timedelta(days=90)
+    bis = pd.Timestamp(a.bis, tz='UTC') + pd.Timedelta(days=1) if a.bis else jetzt
+    pub = daten.oeffentliche_boerse()
+    pub.load_markets()
+    ki, mh = {}, {}
+    for c in R.COINS:
+        info = (pub.markets.get(R.symbol(c)) or {}).get('info') or {}
+        if info:
+            ki[c] = (int(info['volumePlace']), float(info['minTradeNum']))
+            mh[c] = info.get('maxLever')
+    if a.daten:
+        h1 = {c: pd.read_parquet(os.path.join(a.daten, f'{c}_1h.parquet')) for c in R.COINS
+              if os.path.exists(os.path.join(a.daten, f'{c}_1h.parquet'))}
+    elif a.ohne_update:
+        h1 = {c: daten.lesen(c) for c in R.COINS}
+    else:
+        print('Aktualisiere 1h-Kerzen (Bitget, oeffentlich) ...', flush=True)
+        h1 = daten.alle_aktualisieren(R.COINS, ex=pub)
+    kurve, done, gruende = sim.backtest(h1, ki, mh, von - pd.Timedelta(seconds=1), bis, start=a.start)
+    zu = [d for d in done if d['pnl'] is not None]
+    eq = kurve.values
+    dd = float((1 - eq / pd.Series(eq).cummax().values).max() * 100) if len(eq) else 0.0
+    gew = sum(1 for d in zu if d['pnl'] > 0)
+    print(f"\nmbot v2 Backtest {von:%d.%m.%Y} – {min(bis, jetzt):%d.%m.%Y} | Start {a.start:.2f} USDT")
+    print(f"Ende {eq[-1]:.2f} USDT ({(eq[-1] / a.start - 1) * 100:+.1f} %) | max. Rückgang {dd:.1f} %")
+    print(f"Trades {len(zu)} geschlossen (+{len(done) - len(zu)} offen) | Gewinner {gew} "
+          f"({gew / max(1, len(zu)) * 100:.0f} %) | TP {sum(d['art'] == 2 for d in zu)} | SL {sum(d['art'] == 1 for d in zu)} "
+          f"| Liquidation {sum(d['art'] == 3 for d in zu)}")
+    print("Nicht eröffnet: " + ', '.join(f"{k} {v}" for k, v in gruende.items() if v))
+    jahre = {}
+    for d in zu:
+        jahre.setdefault(d['t_in'].year, []).append(d['pnl'])
+    for j, p in sorted(jahre.items()):
+        print(f"  {j}: {len(p)} Trades, Summe {sum(p):+.2f} USDT")
 
 
 if __name__ == '__main__':

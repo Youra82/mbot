@@ -1,37 +1,16 @@
 #!/bin/bash
-# mbot - Installations-Skript
-
-echo "=== mbot Installation ==="
-
-# Virtual Environment erstellen
+# mbot v2 -- Installation
+echo "=== mbot v2 Installation ==="
 python3 -m venv .venv
-echo "venv erstellt."
-
-# Packages installieren
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
-echo "Packages installiert."
-
-# Verzeichnisse anlegen
-mkdir -p logs artifacts/tracker
-
-# Skripte ausfuehrbar machen
+mkdir -p logs artifacts/tracker artifacts/cache/kerzen_1h
 chmod +x *.sh
-
-# secret.json pruefen
 if [ ! -f "secret.json" ]; then
-    echo "WARNUNG: secret.json fehlt! Bitte secret.json mit API-Keys befuellen."
-    echo "Vorlage: secret.json.example"
-else
-    echo "secret.json gefunden."
+    echo "WARNUNG: secret.json fehlt (Bitget-Schluessel unter \"mbot\", Telegram unter \"telegram\")."
 fi
-
 echo ""
-echo "=== Installation abgeschlossen ==="
-echo ""
-echo "Naechste Schritte:"
-echo "  1. secret.json mit Bitget API-Keys und Telegram-Bot befuellen"
-echo "  2. settings.json anpassen (Symbole, Timeframe, Risiko)"
-echo "  3. Cronjob einrichten:"
-echo "     */5 * * * * cd $(pwd) && .venv/bin/python3 master_runner.py >> logs/cron.log 2>&1"
-echo ""
+echo "Kerzen-Cache einmalig fuellen (ca. 600 Tage, 69 Coins, dauert einige Minuten):"
+echo "  .venv/bin/python3 run_backtest.py --von $(date -u -d '-30 days' +%F 2>/dev/null || echo 2026-01-01)"
+echo "Cronjob (alle 15 Minuten; der Bot handelt nur direkt nach 00/08/12/16 UTC):"
+echo "  */15 * * * * /usr/bin/flock -n $(pwd)/mbot.lock /bin/sh -c \"sleep 5; cd $(pwd) && .venv/bin/python3 master_runner.py >> logs/cron.log 2>&1\""
