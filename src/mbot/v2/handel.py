@@ -190,7 +190,10 @@ def signale_finden(h1_je_coin: dict, grenze: pd.Timestamp) -> list:
     return R.reihenfolge(out)
 
 
-def signale_handeln(ex, tg: dict, log: logging.Logger, zwilling=False, jetzt=None, schlafen=time.sleep):
+def signale_handeln(ex, tg: dict, log: logging.Logger, zwilling=False, jetzt=None, schlafen=time.sleep,
+                    uhr=None):
+    """uhr: liefert die aktuelle Zeit nach dem Kerzen-Nachladen (Standard: echte Uhr; Tests mit festem jetzt: keine)."""
+    jetzt_jetzt = uhr if uhr is not None else (None if jetzt is not None else (lambda: pd.Timestamp.now(tz='UTC')))
     jetzt = jetzt or pd.Timestamp.now(tz='UTC')
     grenze = letzte_grenze(jetzt)
     z = zustand_lesen(zwilling)
@@ -212,6 +215,16 @@ def signale_handeln(ex, tg: dict, log: logging.Logger, zwilling=False, jetzt=Non
     if veraltet:
         log.error(f"Kerzen bis {grenze:%H:%M} fehlen fuer: {', '.join(veraltet)} (kein Signal moeglich)")
     sig = signale_finden(h1, grenze)
+    nach_laden = jetzt_jetzt() if jetzt_jetzt else None
+    if nach_laden is not None and nach_laden - grenze > MAX_VERSPAETUNG:   # Nachladen dauerte zu lange
+        log.warning(f"Kerzen fuer {grenze:%d.%m. %H:%M} UTC erst {(nach_laden - grenze).total_seconds() / 60:.0f} min "
+                    f"nach Schluss geladen -- {len(sig)} Signal(e) nicht gehandelt (kein spaeter Einstieg).")
+        _tg(tg, f"⚠️ mbot v2: Kerzen fuer {grenze:%d.%m. %H:%M} UTC zu spaet geladen, {len(sig)} Signal(e) nicht gehandelt.")
+        z = zustand_lesen(zwilling)
+        z['letzte_grenze'] = grenze.isoformat()
+        z['letzter_scan'] = dict(zeit=nach_laden.isoformat(), signale=len(sig), eroeffnet=0, zu_spaet=True)
+        zustand_schreiben(z, zwilling)
+        return []
     log.info(f"Kerzenschluss {grenze:%d.%m. %H:%M} UTC | Timeframes {', '.join(faellige_tfs(grenze))} | "
              f"{len(sig)} Signal(e)")
     ergebnis = [_einstieg(ex, s, tg, log, zwilling) for s in sig]

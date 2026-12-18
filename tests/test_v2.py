@@ -285,6 +285,17 @@ def test_handel_zu_spaet_kein_einstieg(tracker, monkeypatch):
     assert not ex.orders and handel.zustand_lesen()['letzte_grenze'] == U('2026-12-19 00:00').isoformat()
 
 
+def test_handel_nachladen_zu_lange_kein_einstieg(tracker, monkeypatch):
+    """Grenze puenktlich erreicht, aber das Kerzen-Nachladen dauert > 20 min -> kein spaeter Einstieg."""
+    ex = FakeBoerse()
+    _signale(monkeypatch, [_sig('AAA')])
+    assert handel.signale_handeln(ex, {}, handel.logging.getLogger('t'), jetzt=U('2026-12-19 00:00:30'),
+                                  schlafen=lambda s: None, uhr=lambda: U('2026-12-19 00:24:00')) == []
+    assert not ex.orders
+    z = handel.zustand_lesen()
+    assert z['letzte_grenze'] == U('2026-12-19 00:00').isoformat() and z['letzter_scan']['zu_spaet'] is True
+
+
 def test_handel_hebel_nicht_gesetzt_kein_trade(tracker, monkeypatch):
     ex = FakeBoerse()
     ex.hebel_ok = False
