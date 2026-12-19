@@ -89,8 +89,11 @@ def lauf(zwilling: bool = False):
             return
         opt = _optimierung_laeuft()
         if opt:
-            log.info(f"[ZWILLING] Optimierung von {opt} laeuft -- Zwillingsrunde ausgesetzt")
-            return
+            if not handel.kerzenschluss_offen(zwilling=True):
+                log.info(f"[ZWILLING] Optimierung von {opt} laeuft -- Zwillingsrunde ausgesetzt")
+                return
+            # Kerzenschluss steht an: sonst verpasst der Zwilling Signale, die Echtgeld handelt (19.12.2026 GALA)
+            log.info(f"[ZWILLING] Optimierung von {opt} laeuft, aber Kerzenschluss steht an -- Zwillingsrunde laeuft")
         from mbot.utils.papier import startkapital
         ex, tg = PapierExchange(PAPIER_KONTO, startkapital(settings)), {}
     else:

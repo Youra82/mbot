@@ -74,6 +74,18 @@ def letzte_grenze(jetzt: pd.Timestamp) -> pd.Timestamp:
     return t
 
 
+def kerzenschluss_offen(zwilling=False, jetzt=None) -> bool:
+    """Steht ein noch nicht behandelter Kerzenschluss an, bei dem ein Einstieg noch erlaubt ist
+    (hoechstens MAX_VERSPAETUNG her)? Dann darf der Zwilling auch waehrend einer Optimierung laufen,
+    sonst verpasst er den Schluss (00:00 UTC liegt mitten in den naechtlichen Optimierungen)."""
+    jetzt = jetzt if jetzt is not None else pd.Timestamp.now(tz='UTC')
+    grenze = letzte_grenze(jetzt)
+    z = zustand_lesen(zwilling)
+    if z.get('letzte_grenze') and pd.Timestamp(z['letzte_grenze']) >= grenze:
+        return False
+    return jetzt - grenze <= MAX_VERSPAETUNG
+
+
 def faellige_tfs(grenze: pd.Timestamp) -> list:
     """Timeframes, deren Kerze zu dieser Grenze schliesst (in Vorrang-Reihenfolge)."""
     return [tf for tf in R.TIMEFRAMES if grenze.hour % R.TF_STUNDEN[tf] == 0]

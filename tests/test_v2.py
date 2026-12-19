@@ -252,6 +252,18 @@ def test_grenze_und_faellige_timeframes():
     assert handel.faellige_tfs(U('2026-12-19 16:00')) == ['8h']
 
 
+def test_kerzenschluss_offen_fuer_zwilling(tracker):
+    """Zwilling darf trotz Optimierung laufen, solange ein Kerzenschluss unbehandelt und <= 20 min her ist."""
+    assert handel.kerzenschluss_offen(True, jetzt=U('2026-12-19 00:07:00'))
+    assert handel.kerzenschluss_offen(True, jetzt=U('2026-12-19 00:20:00'))
+    assert not handel.kerzenschluss_offen(True, jetzt=U('2026-12-19 00:22:00'))    # zu spaet
+    assert not handel.kerzenschluss_offen(True, jetzt=U('2026-12-19 03:37:00'))    # keine Grenze in Sicht
+    handel.zustand_schreiben({'letzte_grenze': U('2026-12-19 00:00').isoformat()}, True)
+    assert not handel.kerzenschluss_offen(True, jetzt=U('2026-12-19 00:07:00'))    # schon behandelt
+    assert handel.kerzenschluss_offen(True, jetzt=U('2026-12-19 08:07:00'))        # naechste Grenze
+    assert handel.kerzenschluss_offen(False, jetzt=U('2026-12-19 00:07:00'))       # Echtgeld-Tracker getrennt
+
+
 def test_handel_reihenfolge_sl_tp_ab_fuellpreis(tracker, monkeypatch):
     ex = FakeBoerse(frei=100.0)
     _signale(monkeypatch, [_sig('BBB', '8h', 1, 5.0), _sig('AAA', '1d', -1, 2.6)])
