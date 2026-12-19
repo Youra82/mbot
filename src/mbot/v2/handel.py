@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from mbot.utils.telegram import send_message
-from mbot.v2 import daten, regeln as R
+from mbot.v2 import chart, daten, regeln as R
 from mbot.v2.signal import buendeln, v2_signale
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
@@ -239,7 +239,7 @@ def signale_handeln(ex, tg: dict, log: logging.Logger, zwilling=False, jetzt=Non
         return []
     log.info(f"Kerzenschluss {grenze:%d.%m. %H:%M} UTC | Timeframes {', '.join(faellige_tfs(grenze))} | "
              f"{len(sig)} Signal(e)")
-    ergebnis = [_einstieg(ex, s, tg, log, zwilling) for s in sig]
+    ergebnis = [_einstieg(ex, s, tg, log, zwilling, h1.get(s['coin'])) for s in sig]
     z = zustand_lesen(zwilling)
     z['letzte_grenze'] = grenze.isoformat()
     z['letzter_scan'] = dict(zeit=pd.Timestamp.now(tz='UTC').isoformat(), signale=len(sig),
@@ -248,7 +248,7 @@ def signale_handeln(ex, tg: dict, log: logging.Logger, zwilling=False, jetzt=Non
     return ergebnis
 
 
-def _einstieg(ex, s, tg, log, zwilling):
+def _einstieg(ex, s, tg, log, zwilling, h1=None):
     coin, sym, seite = s['coin'], R.symbol(s['coin']), s['seite']
     name = f"{coin} {s['tf']} {_seite_txt(seite)}"
     offen = {R.coin_von(p['symbol']) for p in ex.fetch_all_positions()}
@@ -318,4 +318,6 @@ def _einstieg(ex, s, tg, log, zwilling):
             f"Entry {fill:.6g} | SL {sl:.6g} (-{sl_p:.2f} %) | TP {tp:.6g} (+{tp_p:.2f} %)\n"
             f"Menge {menge:g} | Hebel {hebel}x | Risiko {R.RISIKO_PCT:g} % von {frei:.2f} USDT frei\n"
             f"Signalkerze: Spanne {s['gross']:.2f} x ATR")
+    liq = pos.get('liquidationPrice')
+    chart.senden(tg, h1, s, coin, fill, sl, tp, hebel, float(liq) if liq else None, log)
     return 'eroeffnet'

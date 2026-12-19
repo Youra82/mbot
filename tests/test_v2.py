@@ -367,3 +367,19 @@ def test_kerzenspeicher_coin_erst_spaeter_gelistet(tmp_path):
     assert df.index[-1].value // 10**6 == ende - h                       # letzte abgeschlossene Kerze
     df2 = daten.aktualisieren('NEU', FakeCcxt(listung, ende + 3 * h), ende + 3 * h, str(tmp_path))
     assert len(df2) == 1003
+
+
+def test_chart_png_und_kein_versand_ohne_telegram(tmp_path):
+    import logging
+    import numpy as np
+    from mbot.v2 import chart
+    from mbot.v2.signal import buendeln
+    idx = pd.date_range('2026-01-01', periods=24 * 60, freq='1h', tz='UTC')
+    c = 100 + np.cumsum(np.sin(np.arange(len(idx)) / 7.0))
+    h1 = pd.DataFrame(dict(open=c, high=c + 1, low=c - 1, close=c + 0.5, volume=1.0), index=idx)
+    z = buendeln(h1, '8h').index[-1]
+    s = dict(tf='8h', zeit=z, seite=1, atr=1.0, ref=float(c[-1]), gross=3.0)
+    assert chart.senden({}, h1, s, 'BTC', 100, 98.5, 103, 10, None, logging.getLogger()) is False
+    pytest.importorskip('matplotlib')
+    p = chart.png_erzeugen(chart.signal_kerzen(h1, s), s, 'BTC', 100, 98.5, 103, 10, 99.0, ziel_dir=str(tmp_path))
+    assert p and os.path.getsize(p) > 10_000
